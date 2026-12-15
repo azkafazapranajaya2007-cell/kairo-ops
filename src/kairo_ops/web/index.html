@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kairo-Ops | Autonomous OT-to-ERP Command Center</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans antialiased">
+  <div class="max-w-7xl mx-auto p-6 space-y-6">
+    <header class="flex flex-wrap items-center justify-between border-b border-slate-800 pb-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-emerald-400">KAIRO-OPS</h1>
+        <p class="text-sm text-slate-400">Autonomous OT-to-ERP Closed-Loop Incident & Supply Chain Orchestrator</p>
+      </div>
+      <div id="policy-banner" class="text-xs bg-slate-900 border border-slate-800 rounded-lg px-4 py-2 text-slate-300">
+        Loading financial guardrails...
+      </div>
+    </header>
+
+    <!-- Digital Twin Telemetry Cards -->
+    <section>
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">1. Industrial Digital Twin Telemetry (Live)</h2>
+      <div id="machines-grid" class="grid grid-cols-1 md:grid-cols-3 gap-4"></div>
+    </section>
+
+    <!-- Agentic PO Drafts & HITL Gate -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div>
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">2. Autonomous Procurement & HITL Approval Gate</h2>
+        <div id="po-list" class="space-y-3"></div>
+      </div>
+
+      <div>
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">3. Immutable Governance & Audit Trail</h2>
+        <div id="audit-list" class="bg-slate-900 border border-slate-800 rounded-lg p-4 h-96 overflow-y-auto space-y-2 text-xs font-mono"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const fmtIDR = (n) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(n);
+
+    async function injectFault(machineId, faultMode) {
+      await fetch('/api/inject-fault', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ machine_id: machineId, fault_mode: faultMode, duration_ticks: 8 })
+      });
+    }
+
+    async function decidePo(poId, approve) {
+      await fetch(`/api/po/${poId}/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approve })
+      });
+    }
+
+    function renderState(data) {
+      const p = data.policy;
+      const freeCash = p.available_cash_idr - p.min_cash_reserve_idr;
+      document.getElementById('policy-banner').innerHTML =
+        `Cash: <b>${fmtIDR(p.available_cash_idr)}</b> | Reserve: <b>${fmtIDR(p.min_cash_reserve_idr)}</b> | Free Spendable: <b class="text-emerald-400">${fmtIDR(freeCash)}</b> | Max PO Cap: <b>${fmtIDR(p.max_single_po_idr)}</b>`;
+
+      const machinesGrid = document.getElementById('machines-grid');
+      machinesGrid.innerHTML = Object.values(data.telemetry).map(m => {
+        const isCrit = m.status !== 'NOMINAL';
+        const border = isCrit ? 'border-rose-500 bg-rose-950/20' : 'border-slate-800 bg-slate-900';
+        const badge = isCrit ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300';
+        const faultType = m.machine_id === 'CNC-MILL-01' ? 'BEARING_WEAR' : (m.machine_id === 'PRESS-HYD-02' ? 'COOLANT_FAILURE' : 'SPINDLE_OVERLOAD');
+        return `
+          <div class="border ${border} rounded-xl p-4 space-y-3">
+            <div class="flex justify-between items-center">
+              <span class="font-bold text-base">${m.machine_id}</span>
+              <span class="text-xs px-2 py-0.5 rounded font-semibold ${badge}">${m.status}</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 text-xs text-slate-300">
+              <div>Temp: <b class="text-white">${m.temperature_c} °C</b></div>
+              <div>Vib: <b class="text-white">${m.vibration_mm_s} mm/s</b></div>
+              <div>RPM: <b class="text-white">${m.rpm}</b></div>
+              <div>Output: <b class="text-white">${m.output_units_per_hr} u/hr</b></div>
+            </div>
+            <button onclick="injectFault('${m.machine_id}', '${faultType}')"
+              class="w-full text-xs bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-lg py-1.5 font-medium transition">
+              Inject ${faultType}
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      const poList = document.getElementById('po-list');
+      if (!data.po_drafts.length) {
+        poList.innerHTML = `<div class="text-xs text-slate-500 bg-slate-900 border border-slate-800 rounded-lg p-4">No autonomous PO triggered yet. Inject a fault on CNC-MILL-01 (passes guardrail) or ROBOT-WELD-03 (blocked by guardrail).</div>`;
+      } else {
+        poList.innerHTML = data.po_drafts.map(po => {
+          const statusColor = po.status === 'APPROVED' ? 'text-emerald-400' : (po.status === 'BLOCKED_BY_GUARDRAIL' || po.status === 'REJECTED' ? 'text-rose-400' : 'text-amber-400');
+          const actions = po.status === 'PENDING_HITL' ? `
+            <div class="flex gap-2 pt-2">
+              <button onclick="decidePo('${po.po_id}', true)" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold">Approve PO</button>
+              <button onclick="decidePo('${po.po_id}', false)" class="px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-xs">Reject</button>
+            </div>` : '';
+          return `
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2 text-xs">
+              <div class="flex justify-between items-center">
+                <span class="font-bold text-sm text-white">${po.sku} (${po.quantity}x) — ${po.supplier_name}</span>
+                <span class="font-bold ${statusColor}">${po.status}</span>
+              </div>
+              <div class="text-slate-300">PO Total: <b>${fmtIDR(po.total_amount_idr)}</b> | Net Benefit: <b class="text-emerald-400">${fmtIDR(po.net_financial_benefit_idr)}</b> | Lead: <b>${po.expected_lead_time_hours}h</b></div>
+              <p class="text-slate-400 leading-relaxed">${po.reasoning_trace}</p>
+              <div class="text-[11px] text-amber-300/90 bg-slate-950 p-2 rounded border border-slate-800">${po.guardrail_notes.join(' | ')}</div>
+              ${actions}
+            </div>
+          `;
+        }).join('');
+      }
+
+      const auditList = document.getElementById('audit-list');
+      auditList.innerHTML = data.audit_logs.map(a => `
+        <div class="border-b border-slate-800/80 pb-1.5">
+          <span class="text-slate-500">[${a.timestamp.split('T')[1].split('.')[0]}]</span>
+          <span class="text-cyan-400 font-semibold">[${a.actor}]</span>
+          <span class="text-amber-300">${a.action}:</span>
+          <span class="text-slate-300">${a.details}</span>
+        </div>
+      `).join('');
+    }
+
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onmessage = (ev) => renderState(JSON.parse(ev.data));
+  </script>
+</body>
+</html>
